@@ -10,7 +10,7 @@ import { LRUCache } from "lru-cache";
 import pino from "pino";
 import QRCode from "qrcode";
 import qrcodeTerminal from "qrcode-terminal";
-import { handleMessage } from "./handlers/messageHandler";
+import { handleMessage, stickerModerationEnabled } from "./handlers/messageHandler";
 
 let sock: WASocket | null = null;
 let pairingQR: { value: string; svg?: Promise<string> } | undefined;
@@ -31,6 +31,10 @@ export async function getPairingQrSvg(): Promise<string | undefined> {
 export async function startBot(
   pairingMode: "terminal" | "web" = "terminal",
 ): Promise<void> {
+  if (!stickerModerationEnabled) {
+    console.warn("Sticker moderation is disabled: set GROUP_NAME or GROUP_JID");
+  }
+
   const authDirectory = "auth_info";
   await mkdir(authDirectory, { recursive: true, mode: 0o700 });
   const { state, saveCreds } = await useMultiFileAuthState(authDirectory);
@@ -71,10 +75,10 @@ export async function startBot(
   });
 
   socket.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
     for (const msg of messages) {
-      if (socket.status !== "open") break;
-      await handleMessage(socket, msg, getGroupMetadata);
+      // Baileys can deliver queued messages before its post-login setup finishes.
+      if (!socket.ws.isOpen) break;
+      await handleMessage(socket, msg, getGroupMetadata, type);
     }
   });
 
