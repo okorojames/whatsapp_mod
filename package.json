@@ -8,10 +8,11 @@
     "start": "tsx src/index.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^2.0.8",
-    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "@hono/node-server": "^2.1.11",
+    "@whiskeysockets/baileys": "^7.2.0",
     "dotenv": "^17.4.2",
-    "hono": "^4.6.0",
+    "hono": "^4.13.24",
+    "lru-cache": "^11.5.2",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
@@ -24,7 +25,6 @@
     "typescript": "^5.5.4"
   },
   "trustedDependencies": [
-    "@whiskeysockets/baileys",
-    "protobufjs"
+    "@whiskeysockets/baileys"
   ]
 }

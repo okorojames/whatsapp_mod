@@ -1,69 +1,114 @@
+import { mkdir } from "node:fs/promises";
 import {
+  DisconnectReason,
   makeWASocket,
   useMultiFileAuthState,
-  DisconnectReason,
-  WASocket,
+  type GroupMetadata,
+  type WASocket,
 } from "@whiskeysockets/baileys";
-import qrcode from "qrcode-terminal";
+import { LRUCache } from "lru-cache";
 import pino from "pino";
+import QRCode from "qrcode";
+import qrcodeTerminal from "qrcode-terminal";
 import { handleMessage } from "./handlers/messageHandler";
 
 let sock: WASocket | null = null;
-let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-export let latestQR: string | null = null;
+let pairingQR: { value: string; svg?: Promise<string> } | undefined;
 
 export function getSocket(): WASocket | null {
   return sock;
 }
 
-export async function startBot(): Promise<void> {
-  if (reconnectTimeout) {
-    clearTimeout(reconnectTimeout);
-    reconnectTimeout = null;
-  }
+export async function getPairingQrSvg(): Promise<string | undefined> {
+  const current = pairingQR;
+  if (!current || sock?.status !== "connecting") return;
 
-  const { state, saveCreds } = await useMultiFileAuthState("auth_info");
+  current.svg ??= QRCode.toString(current.value, { type: "svg" });
+  const svg = await current.svg;
+  if (current === pairingQR && sock.status === "connecting") return svg;
+}
 
-  sock = makeWASocket({
+export async function startBot(
+  pairingMode: "terminal" | "web" = "terminal",
+): Promise<void> {
+  const authDirectory = "auth_info";
+  await mkdir(authDirectory, { recursive: true, mode: 0o700 });
+  const { state, saveCreds } = await useMultiFileAuthState(authDirectory);
+
+  const groupMetadata = new LRUCache<string, GroupMetadata>({
+    max: 128,
+    ttl: 60_000,
+    fetchMethod: (jid) => socket.groupMetadata(jid),
+  });
+  const getGroupMetadata = (jid: string) => groupMetadata.fetch(jid);
+
+  const socket: WASocket = makeWASocket({
     auth: state,
+    autoConnect: false,
     logger: pino({ level: "warn" }),
-    browser: ["Mac OS", "Chrome", "14.4.1"],
     syncFullHistory: false,
     markOnlineOnConnect: false,
+    cachedGroupMetadata: getGroupMetadata,
+  });
+  sock = socket;
+
+  socket.ev.on("creds.update", () => {
+    void saveCreds().catch((error: unknown) => {
+      console.error(
+        "Could not save WhatsApp credentials:",
+        error instanceof Error ? error.message : error,
+      );
+    });
   });
 
-  sock.ev.on("creds.update", saveCreds);
+  socket.ev.on("groups.update", (groups) => {
+    for (const { id } of groups) {
+      if (id) groupMetadata.delete(id);
+    }
+  });
+  socket.ev.on("group-participants.update", ({ id }) => {
+    groupMetadata.delete(id);
+  });
 
-  sock.ev.on("messages.upsert", async ({ messages }) => {
+  socket.ev.on("messages.upsert", async ({ messages, type }) => {
+    if (type !== "notify") return;
     for (const msg of messages) {
-      await handleMessage(sock!, msg);
+      if (socket.status !== "open") break;
+      await handleMessage(socket, msg, getGroupMetadata);
     }
   });
 
-  sock.ev.on("connection.update", (update) => {
-    const { connection, lastDisconnect, qr } = update;
+  socket.ev.on("connection.update", (update) => {
+    const { connection, lastDisconnect, isNewLogin, qr } = update;
+    if (connection || isNewLogin) pairingQR = undefined;
+
     if (qr) {
-      latestQR = qr;
-      console.log("Scan this QR code with WhatsApp (/qr endpoint)");
-      qrcode.generate(qr, { small: true });
-    }
-    if (connection === "close") {
-      const err = lastDisconnect?.error as any;
-      const statusCode = err?.output?.statusCode;
-      const errorMsg = err?.message;
-      const attrs = err?.data;
-      console.log("Connection closed:", { statusCode, error: errorMsg, attrs });
-      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-      if (shouldReconnect) {
-        console.log("Reconnecting in 3s...");
-        reconnectTimeout = setTimeout(() => startBot(), 3000);
+      if (pairingMode === "web") {
+        pairingQR = { value: qr };
+        console.log("WhatsApp pairing QR is available at /qr");
+      } else if (process.stdout.isTTY) {
+        console.log("Scan this QR code with WhatsApp");
+        qrcodeTerminal.generate(qr, { small: true });
       } else {
-        console.error("Logged out, manual re-auth required");
+        console.log("Set QR_PASSWORD to pair through /qr");
+      }
+    }
+
+    if (connection === "close") {
+      groupMetadata.clear();
+      const error = lastDisconnect?.error;
+      const statusCode = error && "output" in error ? error.output.statusCode : undefined;
+      console.warn("WhatsApp connection closed:", {
+        statusCode,
+        error: error?.message,
+      });
+      if (statusCode === DisconnectReason.loggedOut) {
+        console.error("WhatsApp logged out; pair the bot again");
       }
     } else if (connection === "open") {
       console.log("WhatsApp bot is ready!");
-    } else if (connection) {
-      console.log("Connection state:", connection);
     }
   });
+
+  await socket.connect();
 }
