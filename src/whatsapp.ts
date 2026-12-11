@@ -35,9 +35,11 @@ export async function startBot(
     console.warn("Sticker moderation is disabled: set GROUP_NAME or GROUP_JID");
   }
 
-  const authDirectory = "auth_info";
+  const authDirectory = process.env.AUTH_DIR?.trim() || "auth_info";
   await mkdir(authDirectory, { recursive: true, mode: 0o700 });
   const { state, saveCreds } = await useMultiFileAuthState(authDirectory);
+  const authStatus = state.creds.me ? "saved session found" : "pairing required";
+  console.log(`WhatsApp auth (${authDirectory}): ${authStatus}`);
 
   const groupMetadata = new LRUCache<string, GroupMetadata>({
     max: 128,
